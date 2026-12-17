@@ -27,6 +27,7 @@ Download and run the installer for your machine (no admin needed):
 * ARM64 (Surface): https://github.com/joona/deskhopper/releases/latest/download/deskhopper-setup-arm64.exe
 
 It installs to `%LOCALAPPDATA%\Programs\DeskHopper` and starts with Windows.
+It checks GitHub for a newer release a minute after start and every 6 hours, and installs it silently. Tray menu: "Check for Updates".
 
 ## Release
 
