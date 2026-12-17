@@ -19,6 +19,19 @@ DeskHopper is a lightweight, background utility for Windows 10/11 that enhances 
         * "Exit": Gracefully closes the application.
 * **Desktop Creation**: If a target desktop for switching or moving a window doesn't exist, DeskHopper will create the necessary desktops up to the target number.
 
+## Install
+
+Download and run the installer for your machine (no admin needed):
+
+* x64: https://github.com/joona/deskhopper/releases/latest/download/deskhopper-setup-x64.exe
+* ARM64 (Surface): https://github.com/joona/deskhopper/releases/latest/download/deskhopper-setup-arm64.exe
+
+It installs to `%LOCALAPPDATA%\Programs\DeskHopper` and starts with Windows.
+
+## Release
+
+Bump `version` in `Cargo.toml`, merge, then push the tag `vX.Y.Z` with the same version. The `Release` workflow builds both installers and publishes the GitHub release.
+
 ## 🚀 Getting Started
 
 ### Prerequisites
