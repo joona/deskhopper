@@ -84,8 +84,18 @@ To have DeskHopper start automatically when Windows boots up:
 
 ## ⚙️ Configuration
 
-* **Icon**: As mentioned, place your `icon.ico` in the project root before building.
-* **Hotkeys**: Hotkey combinations are defined in `src/main.rs` within the `register_hotkeys` function. You can modify the source code to change them if desired, then recompile.
+DeskHopper reads `%APPDATA%\deskhopper\config.toml`, created with defaults on first run. After editing it, right-click the tray icon and choose **Reload Config**.
+
+* `[hotkeys]`: `switch_modifier`, `move_modifier`, `max_desktops` (1-10).
+* `[behavior]`: how long a desktop switch is retried before focus is restored.
+* `[features]`: optional features, all off by default:
+
+| Key | What it does |
+|---|---|
+| `wrap_switch` | Ctrl+Win+Left/Right goes to the previous/next desktop, wrapping from the last to the first. Keeps the remembered-window focus. |
+| `wrap_move` | Ctrl+Alt+Left/Right moves the active window to the previous/next desktop, wrapping. |
+
+Both features use a low-level keyboard hook. Windows does not pass keys to it while an elevated window (for example Task Manager) has focus.
 
 ## 🐛 Troubleshooting
 
@@ -97,5 +107,5 @@ To have DeskHopper start automatically when Windows boots up:
 
 ## 🤝 Contributing
 
-Contributions are welcome! If you'd like to contribute, please feel free to fork the repository, make your changes, and submit a pull request. You can also open issues for bugs or feature requests.
+Contributions are welcome. New behaviour ships as an optional feature, off by default: see [CONTRIBUTING.md](CONTRIBUTING.md). You can also open issues for bugs or feature requests.
 
