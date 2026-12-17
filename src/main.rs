@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result}; 
+
+mod update;
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyManager, GlobalHotKeyEvent, HotKeyState,
@@ -55,6 +57,9 @@ type LastActiveWindowMap = Arc<Mutex<HashMap<u32, HWND>>>;
 const TRAY_ICON_TOOLTIP: &str = "DeskHopper";
 const MENU_ID_ABOUT_STR: &str = "about"; 
 const MENU_ID_EXIT_STR: &str = "exit";   
+const MENU_ID_UPDATE_STR: &str = "check for updates";
+const UPDATE_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+const UPDATE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 const APP_NAME: &str = "DeskHopper";
 
 const ICON_BYTES: &[u8] = include_bytes!("../icon.ico");
@@ -135,6 +140,23 @@ fn main() -> Result<()> {
         info!("Hotkey listener thread finished.");
     });
 
+    thread::spawn(|| {
+        thread::sleep(UPDATE_CHECK_DELAY);
+        loop {
+            match update::check() {
+                Ok(Some(u)) => {
+                    info!("Update {} available, installing", u.version);
+                    if let Err(e) = update::install(&u) {
+                        error!("Update install failed: {:?}", e);
+                    }
+                }
+                Ok(None) => info!("No update available"),
+                Err(e) => warn!("Update check failed: {:?}", e),
+            }
+            thread::sleep(UPDATE_CHECK_INTERVAL);
+        }
+    });
+
     info!("Event loop starting. Application is running in the background.");
 
     // Clone Arc for the event loop closure
@@ -151,6 +173,9 @@ fn main() -> Result<()> {
                     MENU_ID_ABOUT_STR => {
                         info!("'About DeskHopper' menu item clicked.");
                         show_about_dialog();
+                    }
+                    MENU_ID_UPDATE_STR => {
+                        thread::spawn(check_for_update_now);
                     }
                     MENU_ID_EXIT_STR => {
                         info!("'Exit' menu item clicked. Shutting down.");
@@ -174,6 +199,9 @@ fn main() -> Result<()> {
                     MENU_ID_ABOUT_STR => {
                         info!("'About DeskHopper' menu item clicked.");
                         show_about_dialog();
+                    }
+                    MENU_ID_UPDATE_STR => {
+                        thread::spawn(check_for_update_now);
                     }
                     MENU_ID_EXIT_STR => {
                         info!("'Exit' menu item clicked. Shutting down.");
@@ -242,6 +270,9 @@ fn setup_tray_icon() -> Result<tray_icon::TrayIcon> {
     
     let about_item = MenuItem::with_id(MENU_ID_ABOUT_STR, MENU_ID_ABOUT_STR, true, None::<Accelerator>); 
     menu.append(&about_item).context("Failed to append About item")?;
+
+    let update_item = MenuItem::with_id(MENU_ID_UPDATE_STR, MENU_ID_UPDATE_STR, true, None::<Accelerator>);
+    menu.append(&update_item).context("Failed to append Check for updates item")?;
 
     menu.append(&PredefinedMenuItem::separator()).context("Failed to append separator")?;
 
@@ -559,6 +590,22 @@ fn show_about_dialog() {
         env!("CARGO_PKG_VERSION")
     );
     show_message_box("About", &message, MB_ICONINFORMATION);
+}
+
+fn check_for_update_now() {
+    let result = match update::check() {
+        Ok(Some(u)) => update::install(&u),
+        Ok(None) => {
+            let msg = format!("{} {} is up to date.", APP_NAME, update::current_version());
+            show_message_box("Check for updates", &msg, MB_ICONINFORMATION);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        error!("Update failed: {:?}", e);
+        show_message_box("Check for updates", &format!("Update failed: {e:#}"), MB_ICONERROR);
+    }
 }
 
 fn show_message_box(title: &str, text: &str, flags: MESSAGEBOX_STYLE) {
