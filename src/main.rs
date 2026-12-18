@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result};
 
+mod features;
 mod update;
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
@@ -49,6 +50,7 @@ use windows::core::PCWSTR;
 #[derive(Debug, Clone, Copy)]
 enum CustomEvent {
     HotkeyTriggered(u32),
+    Wrap(features::wrap::Action),
 }
 
 enum HotkeyAction {
@@ -82,6 +84,7 @@ struct EnumCallbackData {
 struct Config {
     hotkeys: HotkeyConfig,
     behavior: BehaviorConfig,
+    features: features::FeaturesConfig,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -105,6 +108,7 @@ impl Default for Config {
         Self {
             hotkeys: HotkeyConfig::default(),
             behavior: BehaviorConfig::default(),
+            features: features::FeaturesConfig::default(),
         }
     }
 }
@@ -158,6 +162,16 @@ max_desktops = 10
 switch_initial_delay_ms = 30
 switch_max_attempts = 5
 switch_max_delay_ms = 200
+
+[features]
+# Optional features, all off by default. Set to true and use Reload Config.
+
+# Ctrl+Win+Left/Right: previous/next desktop without the Windows animation,
+# wraps from the last desktop to the first.
+wrap_switch = false
+
+# Ctrl+Alt+Left/Right: move the active window to the previous/next desktop, wraps.
+wrap_move = false
 "#;
 
 fn load_config() -> Config {
@@ -294,6 +308,7 @@ fn main() -> Result<()> {
         error!("{}", err_msg);
         show_message_box("Hotkey Registration Error", &err_msg, MB_ICONERROR);
     }
+    features::apply(&config.features, &proxy);
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let shutdown_flag_thread = Arc::clone(&shutdown_flag);
@@ -373,6 +388,7 @@ fn main() -> Result<()> {
                         info!("Configuration reloaded successfully.");
                         show_message_box("Config Reloaded", "Configuration has been reloaded successfully.", MB_ICONINFORMATION);
                     }
+                    features::apply(&new_config.features, &proxy);
                     config = new_config;
                 }
                 MENU_ID_UPDATE_STR => {
@@ -425,6 +441,9 @@ fn main() -> Result<()> {
                         } else {
                             warn!("Received unknown hotkey ID via UserEvent: {}", id);
                         }
+                    }
+                    CustomEvent::Wrap(action) => {
+                        handle_wrap(action, &last_active_windows_map_for_loop, &config.behavior);
                     }
                 }
             }
@@ -805,6 +824,25 @@ fn focus_a_window_on_current_desktop(current_desktop_id: u32, last_active_map: &
     Ok(false)
 }
 
+fn handle_wrap(action: features::wrap::Action, last_active_map: &LastActiveWindowMap, behavior: &BehaviorConfig) {
+    use features::wrap::Action;
+    let current = match winvd::get_current_desktop().and_then(|d| d.get_index()) {
+        Ok(idx) => idx,
+        Err(e) => {
+            error!("Could not get current desktop for {:?}: {:?}", action, e);
+            return;
+        }
+    };
+    let count = get_desktop_count().unwrap_or(1);
+    let Some(target) = features::wrap::target(current, count, action.direction()) else {
+        return;
+    };
+    match action {
+        Action::SwitchPrev | Action::SwitchNext => handle_switch_to_desktop(target as usize, last_active_map, behavior),
+        Action::MovePrev | Action::MoveNext => handle_move_window_to_desktop(target as usize),
+    }
+}
+
 fn handle_move_window_to_desktop(target_desktop_idx_0_based: usize) {
     info!("Attempting to MOVE foreground window to desktop index: {}", target_desktop_idx_0_based);
     
@@ -903,3 +941,41 @@ fn show_message_box(title: &str, text: &str, flags: MESSAGEBOX_STYLE) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const V0_1_0_DEFAULT_CONFIG: &str = r#"[hotkeys]
+switch_modifier = "Control"
+move_modifier = "Control+Shift"
+max_desktops = 10
+
+[behavior]
+switch_initial_delay_ms = 30
+switch_max_attempts = 5
+switch_max_delay_ms = 200
+"#;
+
+    #[test]
+    fn v0_1_0_config_parses_with_features_off() {
+        let config: Config = toml::from_str(V0_1_0_DEFAULT_CONFIG).unwrap();
+        assert_eq!(config.hotkeys.max_desktops, 10);
+        assert_eq!(config.features, features::FeaturesConfig::default());
+    }
+
+    #[test]
+    fn default_config_parses_with_features_off() {
+        let config: Config = toml::from_str(DEFAULT_CONFIG_TOML).unwrap();
+        assert!(!config.features.wrap_switch);
+        assert!(!config.features.wrap_move);
+        assert!(config.features.unknown.is_empty());
+    }
+
+    #[test]
+    fn features_can_be_turned_on() {
+        let text = format!("{}\n[features]\nwrap_switch = true\nwrap_move = true\n", V0_1_0_DEFAULT_CONFIG);
+        let config: Config = toml::from_str(&text).unwrap();
+        assert!(config.features.wrap_switch);
+        assert!(config.features.wrap_move);
+    }
+}
