@@ -51,6 +51,7 @@ use windows::core::PCWSTR;
 enum CustomEvent {
     HotkeyTriggered(u32),
     Wrap(features::wrap::Action),
+    ConfigChanged,
 }
 
 enum HotkeyAction {
@@ -63,7 +64,10 @@ type LastActiveWindowMap = Arc<Mutex<HashMap<u32, HWND>>>;
 
 const TRAY_ICON_TOOLTIP: &str = "DeskHopper";
 const MENU_ID_ABOUT_STR: &str = "about";
+const MENU_ID_EDIT_STR: &str = "edit_config";
 const MENU_ID_RELOAD_STR: &str = "reload_config";
+const CONFIG_CHANGED_ID: &str = "config_changed";
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MENU_ID_EXIT_STR: &str = "exit";
 const MENU_ID_UPDATE_STR: &str = "check_for_updates";
 const UPDATE_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -176,29 +180,44 @@ wrap_move = false
 
 fn load_config() -> Config {
     let path = config_path();
-
     if !path.exists() {
         info!("Config file not found at {:?}, creating default.", path);
         save_default_config(&path);
         return Config::default();
     }
-
-    match fs::read_to_string(&path) {
-        Ok(contents) => match toml::from_str::<Config>(&contents) {
-            Ok(mut config) => {
-                validate_config(&mut config);
-                info!("Configuration loaded from {:?}", path);
-                config
-            }
-            Err(e) => {
-                warn!("Failed to parse config at {:?}: {}. Using defaults.", path, e);
-                Config::default()
-            }
-        },
+    match try_load_config(&path) {
+        Ok(config) => config,
         Err(e) => {
-            warn!("Failed to read config at {:?}: {}. Using defaults.", path, e);
+            warn!("{:#}. Using defaults.", e);
             Config::default()
         }
+    }
+}
+
+fn try_load_config(path: &PathBuf) -> Result<Config> {
+    let contents = fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let mut config = parse_config(&contents).with_context(|| format!("Failed to parse {}", path.display()))?;
+    validate_config(&mut config);
+    info!("Configuration loaded from {:?}", path);
+    Ok(config)
+}
+
+fn parse_config(contents: &str) -> Result<Config> {
+    Ok(toml::from_str::<Config>(contents)?)
+}
+
+fn config_modified() -> Option<std::time::SystemTime> {
+    fs::metadata(config_path()).and_then(|m| m.modified()).ok()
+}
+
+fn open_config_in_editor() {
+    let path = config_path();
+    if !path.exists() {
+        save_default_config(&path);
+    }
+    if let Err(e) = std::process::Command::new("notepad.exe").arg(&path).spawn() {
+        error!("Failed to open {:?} in Notepad: {:?}", path, e);
+        show_message_box("Edit Config", &format!("Could not open {} in Notepad: {}", path.display(), e), MB_ICONERROR);
     }
 }
 
@@ -356,12 +375,29 @@ fn main() -> Result<()> {
         }
     });
 
+    let config_watch_proxy = proxy.clone();
+    thread::spawn(move || {
+        let mut last = config_modified();
+        loop {
+            thread::sleep(CONFIG_POLL_INTERVAL);
+            let now = config_modified();
+            if now.is_some() && now != last {
+                last = now;
+                info!("Config file changed, reloading.");
+                if config_watch_proxy.send_event(CustomEvent::ConfigChanged).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
     info!("Event loop starting. Application is running in the background.");
 
     let last_active_windows_map_for_loop = Arc::clone(&last_active_windows_map);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let config_changed = matches!(event, Event::UserEvent(CustomEvent::ConfigChanged));
 
         // Handle menu events inline (tray click and menu click)
         let mut handle_menu = |menu_id: &str| {
@@ -370,23 +406,34 @@ fn main() -> Result<()> {
                     info!("'About' menu item clicked.");
                     show_about_dialog();
                 }
-                MENU_ID_RELOAD_STR => {
-                    info!("'Reload Config' menu item clicked.");
-                    // Unregister all current hotkeys
+                MENU_ID_EDIT_STR => {
+                    info!("'Edit Config' menu item clicked.");
+                    open_config_in_editor();
+                }
+                MENU_ID_RELOAD_STR | CONFIG_CHANGED_ID => {
+                    let from_menu = menu_id == MENU_ID_RELOAD_STR;
+                    let path = config_path();
+                    let new_config = match try_load_config(&path) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            error!("Config reload failed, keeping current config: {:#}", e);
+                            show_message_box("Config Error", &format!("{:#}\n\nThe current settings stay in use until the file is fixed.", e), MB_ICONERROR);
+                            return;
+                        }
+                    };
                     if let Err(e) = hotkey_manager.unregister_all(&registered_hotkey_structs) {
                         warn!("Failed to unregister some hotkeys during reload: {:?}", e);
                     }
                     hotkey_actions.clear();
                     registered_hotkey_structs.clear();
-
-                    // Load fresh config
-                    let new_config = load_config();
                     if let Err(e) = register_hotkeys(&mut hotkey_manager, &mut hotkey_actions, &mut registered_hotkey_structs, &new_config) {
                         error!("Failed to register hotkeys after reload: {:?}", e);
                         show_message_box("Config Reload Error", &format!("Some hotkeys failed to register: {}", e), MB_ICONERROR);
                     } else {
                         info!("Configuration reloaded successfully.");
-                        show_message_box("Config Reloaded", "Configuration has been reloaded successfully.", MB_ICONINFORMATION);
+                        if from_menu {
+                            show_message_box("Config Reloaded", "Configuration has been reloaded successfully.", MB_ICONINFORMATION);
+                        }
                     }
                     features::apply(&new_config.features, &proxy);
                     config = new_config;
@@ -404,6 +451,9 @@ fn main() -> Result<()> {
             }
         };
 
+        if config_changed {
+            handle_menu(CONFIG_CHANGED_ID);
+        }
         if let Ok(tray_event) = TrayIconEvent::receiver().try_recv() {
             handle_menu(&tray_event.id.0);
         }
@@ -442,6 +492,7 @@ fn main() -> Result<()> {
                             warn!("Received unknown hotkey ID via UserEvent: {}", id);
                         }
                     }
+                    CustomEvent::ConfigChanged => (),
                     CustomEvent::Wrap(action) => {
                         handle_wrap(action, &last_active_windows_map_for_loop, &config.behavior);
                     }
@@ -468,6 +519,9 @@ fn setup_tray_icon() -> Result<tray_icon::TrayIcon> {
     
     let about_item = MenuItem::with_id(MENU_ID_ABOUT_STR, "About", true, None::<Accelerator>);
     menu.append(&about_item).context("Failed to append About item")?;
+
+    let edit_item = MenuItem::with_id(MENU_ID_EDIT_STR, "Edit Config", true, None::<Accelerator>);
+    menu.append(&edit_item).context("Failed to append Edit Config item")?;
 
     let reload_item = MenuItem::with_id(MENU_ID_RELOAD_STR, "Reload Config", true, None::<Accelerator>);
     menu.append(&reload_item).context("Failed to append Reload Config item")?;
@@ -969,6 +1023,12 @@ switch_max_delay_ms = 200
         assert!(!config.features.wrap_switch);
         assert!(!config.features.wrap_move);
         assert!(config.features.unknown.is_empty());
+    }
+
+    #[test]
+    fn broken_config_is_an_error_not_defaults() {
+        assert!(parse_config("[hotkeys]\nmax_desktops = \"ten\"\n").is_err());
+        assert!(parse_config("[hotkeys\n").is_err());
     }
 
     #[test]

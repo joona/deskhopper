@@ -84,7 +84,7 @@ To have DeskHopper start automatically when Windows boots up:
 
 ## ⚙️ Configuration
 
-DeskHopper reads `%APPDATA%\deskhopper\config.toml`, created with defaults on first run. After editing it, right-click the tray icon and choose **Reload Config**.
+DeskHopper reads `%APPDATA%\deskhopper\config.toml`, created with defaults on first run. Right-click the tray icon and choose **Edit Config** to open it in Notepad. Saved changes apply within a few seconds; if the file has an error, DeskHopper shows it and keeps the current settings. **Reload Config** reloads by hand.
 
 * `[hotkeys]`: `switch_modifier`, `move_modifier`, `max_desktops` (1-10).
 * `[behavior]`: how long a desktop switch is retried before focus is restored.
